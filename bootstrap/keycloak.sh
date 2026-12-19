@@ -127,7 +127,7 @@ render_keycloak_realm_import() {
   build_keycloak_redirect_uris_json
   build_keycloak_bootstrap_user_block
   install -d -m 0755 "${import_dir}"
-  render_template "${TEMPLATE_DIR}/keycloak-realm.json.tpl" "${import_dir}/provider-box-realm.json"
+  render_private_template "${TEMPLATE_DIR}/keycloak-realm.json.tpl" "${import_dir}/provider-box-realm.json" 1000:1000
 }
 
 require_ca_ready_for_keycloak() {
@@ -289,7 +289,7 @@ do_keycloak() {
   require_ca_ready_for_keycloak
   render_keycloak_realm_import
   issue_keycloak_certificates
-  render_template "${TEMPLATE_DIR}/docker-compose.keycloak.yml.tpl" "${WORKDIR}/keycloak/docker-compose.yml"
+  render_private_template "${TEMPLATE_DIR}/docker-compose.keycloak.yml.tpl" "${WORKDIR}/keycloak/docker-compose.yml"
   (
     cd "${WORKDIR}/keycloak"
     docker compose down || true
@@ -308,9 +308,8 @@ remove_keycloak() {
   if [[ -f "${compose_file}" ]]; then
     require_command docker
     (
-      cd "${runtime_dir}"
-      docker compose down || true
-    )
+      cd "${runtime_dir}" && docker compose down
+    ) || fail "Could not stop the stack in ${runtime_dir}. Runtime files were retained."
   fi
 
   rm -rf "${runtime_dir}"

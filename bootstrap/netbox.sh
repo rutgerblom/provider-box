@@ -45,7 +45,7 @@ build_netbox_dns_seed_block() {
   local line fqdn address_value
   NETBOX_DNS_RECORDS=""
 
-  while IFS= read -r line; do
+  while IFS= read -r line || [[ -n "$line" ]]; do
     [[ -z "$line" ]] && continue
     [[ "$line" = \#* ]] && continue
     parse_dns_record_line "$line"
@@ -232,11 +232,25 @@ prepare_netbox_directories() {
   chmod 0700 "${NETBOX_POSTGRES_DATA_DIR}"
 }
 
+check_netbox_postgres_data_path() {
+  local compose_file="${NETBOX_DIR}/docker-compose.yml"
+  local container pgdata
+
+  [[ -f "${compose_file}" ]] || return 0
+  container="$(docker compose -f "${compose_file}" ps --all --quiet postgres)"
+  [[ -n "${container}" ]] || return 0
+
+  pgdata="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "${container}" |
+    sed -n 's/^PGDATA=//p')"
+  [[ "${pgdata}" == /var/lib/postgresql/data ]] || \
+    fail "Existing NetBox PostgreSQL container uses PGDATA=${pgdata:-<unset>}. Back up or recover the database before replacing that container. See the NetBox section in README.md."
+}
+
 render_netbox_stack() {
   build_netbox_dns_seed_block
   build_netbox_service_seed_block
   build_netbox_provider_box_host_description
-  render_template "${TEMPLATE_DIR}/docker-compose.netbox.yml.tpl" "${NETBOX_DIR}/docker-compose.yml"
+  render_private_template "${TEMPLATE_DIR}/docker-compose.netbox.yml.tpl" "${NETBOX_DIR}/docker-compose.yml"
   DOLLAR='$'
   export DOLLAR
   render_template "${TEMPLATE_DIR}/netbox-nginx.conf.tpl" "${NETBOX_DIR}/nginx.conf"
@@ -479,11 +493,15 @@ ensure_netbox_ip_address() {
   host_ip="$(extract_ipv4_from_value "${ip_value}")"
   if value_has_cidr "${ip_value}"; then
     prefix="$(cidr_to_network "${ip_value}")"
-    ensure_netbox_prefix "${prefix}" "${source}"
+    if [[ "${host_ip}" != "${HOST_IPV4}" || "${prefix}" != "${HOST_NETWORK_CIDR}" ]]; then
+      ensure_netbox_prefix "${prefix}" "${source}"
+    fi
     address="${ip_value}"
   else
     address="${host_ip}/32"
   fi
+
+  [[ "${host_ip}" != "${HOST_IPV4}" ]] || return 0
 
   ip_id="$(netbox_get_object_id /api/ipam/ip-addresses/ "address=${address}")"
   payload="$(printf '{"address":"%s","dns_name":"%s","status":"active","description":"Imported from %s"}' "${address}" "${fqdn}" "${source}")"
@@ -499,19 +517,11 @@ ensure_netbox_ip_address() {
 }
 
 ensure_provider_box_host_ip_address() {
-  local address prefix
   local ip_id payload
 
-  if value_has_cidr "${HOST_IP}"; then
-    prefix="$(cidr_to_network "${HOST_IP}")"
-    ensure_netbox_prefix "${prefix}" "provider-box"
-    address="${HOST_IP}"
-  else
-    address="${HOST_IPV4}/32"
-  fi
-
-  ip_id="$(netbox_get_object_id /api/ipam/ip-addresses/ "address=${address}")"
-  payload="$(printf '{"address":"%s","dns_name":"%s","status":"active","description":"%s"}' "${address}" "${PROVIDER_BOX_FQDN}" "${NETBOX_PROVIDER_BOX_HOST_DESCRIPTION}")"
+  ensure_netbox_prefix "${HOST_NETWORK_CIDR}" "provider-box"
+  ip_id="$(netbox_get_object_id /api/ipam/ip-addresses/ "address=${HOST_IP}")"
+  payload="$(printf '{"address":"%s","dns_name":"%s","status":"active","description":"%s"}' "${HOST_IP}" "${PROVIDER_BOX_FQDN}" "${NETBOX_PROVIDER_BOX_HOST_DESCRIPTION}")"
 
   if [[ -z "${ip_id}" ]]; then
     netbox_create_object /api/ipam/ip-addresses/ "${payload}" >/dev/null
@@ -554,19 +564,20 @@ SUMMARY
 }
 
 do_netbox() {
+  require_host_ip
   require_netbox_vars
   require_netbox_ca_vars
   require_records_file
   validate_records_file
   common_pkgs
   docker_pkgs
+  check_netbox_postgres_data_path
   require_ca_ready_for_netbox
   prepare_netbox_directories
   issue_netbox_certificates
   render_netbox_stack
   (
     cd "${NETBOX_DIR}"
-    docker compose down || true
     docker compose up -d
     verify_netbox_stack
   )
@@ -585,9 +596,8 @@ remove_netbox() {
   if [[ -f "${compose_file}" ]]; then
     require_command docker
     (
-      cd "${runtime_dir}"
-      docker compose down || true
-    )
+      cd "${runtime_dir}" && docker compose down
+    ) || fail "Could not stop the stack in ${runtime_dir}. Runtime files were retained."
   fi
 
   rm -f "${NETBOX_DIR}/docker-compose.yml" "${NETBOX_DIR}/nginx.conf"

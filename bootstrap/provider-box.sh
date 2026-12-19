@@ -3,7 +3,6 @@ set -Eeuo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENV_FILE="${REPO_ROOT}/config/provider-box.env"
-ENV_EXAMPLE_FILE="${REPO_ROOT}/config/provider-box.env.example"
 RECORDS_FILE="${REPO_ROOT}/config/unbound.records"
 TEMPLATE_DIR="${REPO_ROOT}/templates"
 BOOTSTRAP_DIR="${REPO_ROOT}/bootstrap"
@@ -45,7 +44,6 @@ fail() {
 
 require_env_file() {
   [[ -f "$ENV_FILE" ]] || fail "Missing ${ENV_FILE}"
-  check_provider_env_is_current
 }
 
 require_records_file() {
@@ -62,44 +60,6 @@ require_module_file() {
 
 require_command() {
   command -v "$1" >/dev/null 2>&1 || fail "Required command not found: $1"
-}
-
-active_env_vars_in_file() {
-  local file="$1"
-  local line
-
-  while IFS= read -r line; do
-    [[ "${line}" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)= ]] || continue
-    printf '%s\n' "${BASH_REMATCH[1]}"
-  done < "${file}"
-}
-
-check_provider_env_is_current() {
-  local env_vars missing_vars var
-
-  [[ -f "${ENV_EXAMPLE_FILE}" ]] || fail "Missing ${ENV_EXAMPLE_FILE}"
-
-  env_vars="$(active_env_vars_in_file "${ENV_FILE}")"
-  missing_vars=""
-
-  while IFS= read -r var; do
-    [[ -n "${var}" ]] || continue
-    if ! grep -Fxq "${var}" <<< "${env_vars}"; then
-      missing_vars="${missing_vars}${var}"$'\n'
-    fi
-  done < <(active_env_vars_in_file "${ENV_EXAMPLE_FILE}")
-
-  [[ -z "${missing_vars}" ]] && return 0
-
-  echo "Error: ${ENV_FILE} appears outdated." >&2
-  echo "Missing variables from ${ENV_EXAMPLE_FILE}:" >&2
-  while IFS= read -r var; do
-    [[ -n "${var}" ]] || continue
-    echo "  - ${var}" >&2
-  done <<< "${missing_vars}"
-  echo "Update ${ENV_FILE} using ${ENV_EXAMPLE_FILE}." >&2
-  echo "Provider Box does not modify ${ENV_FILE} automatically." >&2
-  exit 1
 }
 
 require_package_installed() {
@@ -163,20 +123,10 @@ docker_pkgs() {
     fail "Docker Compose v2 is required but not available via 'docker compose'"
 }
 
-configure_resolv_conf() {
-  systemctl disable systemd-resolved || true
-  systemctl stop systemd-resolved || true
-  rm -f /etc/resolv.conf
-  cat > /etc/resolv.conf <<RESOLV
-nameserver 127.0.0.1
-search ${SEARCH_DOMAIN}
-RESOLV
-}
-
 build_dns_record_block() {
   local line fqdn ip_value ip
   DNS_RECORD_BLOCK=""
-  while IFS= read -r line; do
+  while IFS= read -r line || [[ -n "$line" ]]; do
     [[ -z "$line" ]] && continue
     [[ "$line" = \#* ]] && continue
     parse_dns_record_line "$line"
@@ -184,8 +134,11 @@ build_dns_record_block() {
     ip_value="${DNS_RECORD_TARGET}"
     ip="$(extract_ipv4_from_value "${ip_value}")"
     DNS_RECORD_BLOCK="${DNS_RECORD_BLOCK}local-data: \"${fqdn} A ${ip}\"
-local-data-ptr: \"${ip} ${fqdn}\"
 "
+    if [[ "${ip}" != "${HOST_IPV4}" ]]; then
+      DNS_RECORD_BLOCK="${DNS_RECORD_BLOCK}local-data-ptr: \"${ip} ${fqdn}\"
+"
+    fi
   done < "$RECORDS_FILE"
   export DNS_RECORD_BLOCK
 }
@@ -211,14 +164,26 @@ render_template() {
   envsubst < "$1" > "$2"
 }
 
+render_private_template() (
+  local temp_file
+  temp_file="$(mktemp "${2}.XXXXXX")"
+  trap 'rm -f -- "${temp_file}"' EXIT
+  render_template "$1" "${temp_file}" || fail "Could not render $2"
+  if [[ -n "${3:-}" ]]; then
+    chown "$3" "${temp_file}" || fail "Could not set the owner of $2"
+  fi
+  mv -fT -- "${temp_file}" "$2"
+)
+
 validate_ipv4() {
   local ip="$1"
   [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
 
-  local octet
+  local octet octets
   IFS='.' read -r -a octets <<< "$ip"
   for octet in "${octets[@]}"; do
-    (( octet >= 0 && octet <= 255 )) || return 1
+    [[ "${octet}" == 0 || "${octet}" != 0* ]] || return 1
+    (( octet <= 255 )) || return 1
   done
 }
 
@@ -228,8 +193,8 @@ validate_cidr() {
   local prefix="${cidr##*/}"
   [[ "$cidr" == */* ]] || return 1
   validate_ipv4 "$ip" || return 1
-  [[ "$prefix" =~ ^[0-9]+$ ]] || return 1
-  (( 10#${prefix} >= 0 && 10#${prefix} <= 32 )) || return 1
+  [[ "$prefix" =~ ^(0|[1-9][0-9]?)$ ]] || return 1
+  (( prefix <= 32 )) || return 1
 }
 
 validate_fqdn() {
@@ -375,7 +340,7 @@ derive_host_ip_fields() {
 
 validate_records_file() {
   local line line_no=0 fqdn ip_value
-  while IFS= read -r line; do
+  while IFS= read -r line || [[ -n "$line" ]]; do
     line_no=$((line_no + 1))
     [[ -z "$line" || "$line" = \#* ]] && continue
 
@@ -393,15 +358,10 @@ validate_records_file() {
   done < "$RECORDS_FILE"
 }
 
-require_common_vars() {
-  local var
-  for var in HOST_IP SEARCH_DOMAIN; do
-    [[ -n "${!var:-}" ]] || fail "Missing required variable: $var"
-  done
-
+require_host_ip() {
+  [[ -n "${HOST_IP:-}" ]] || fail "Missing required variable: HOST_IP"
   validate_var_cidr "${HOST_IP}"
   derive_host_ip_fields
-  validate_var_fqdn "${SEARCH_DOMAIN}"
 }
 
 require_allow_net_vars() {
@@ -417,10 +377,11 @@ require_allow_net_vars() {
 
 require_dns_vars() {
   local var
-  for var in DNS_FQDN UNBOUND_FORWARDER; do
+  for var in SEARCH_DOMAIN DNS_FQDN UNBOUND_FORWARDER; do
     [[ -n "${!var:-}" ]] || fail "Missing required variable: $var"
   done
 
+  validate_var_fqdn "${SEARCH_DOMAIN}"
   validate_var_fqdn "${DNS_FQDN}"
   validate_var_ipv4 "${UNBOUND_FORWARDER}"
 }
@@ -437,7 +398,7 @@ require_ntp_vars() {
 }
 
 require_env_vars() {
-  require_common_vars
+  require_host_ip
   require_allow_net_vars
   require_dns_vars
   require_ntp_vars
@@ -535,7 +496,7 @@ case "${TARGET_SERVICE}" in
     if [[ "${REMOVE_MODE}" -eq 1 ]]; then
       fail "Removal is not implemented for --unbound"
     fi
-    require_common_vars
+    require_host_ip
     require_allow_net_vars
     require_dns_vars
     require_records_file
@@ -547,7 +508,6 @@ case "${TARGET_SERVICE}" in
     if [[ "${REMOVE_MODE}" -eq 1 ]]; then
       fail "Removal is not implemented for --ntp"
     fi
-    require_common_vars
     require_allow_net_vars
     require_ntp_vars
     do_ntp
@@ -558,7 +518,6 @@ case "${TARGET_SERVICE}" in
     if [[ "${REMOVE_MODE}" -eq 1 ]]; then
       fail "Removal is not implemented for --rsyslog"
     fi
-    require_common_vars
     do_rsyslog
     ;;
   --ca)
@@ -567,7 +526,6 @@ case "${TARGET_SERVICE}" in
     if [[ "${REMOVE_MODE}" -eq 1 ]]; then
       remove_ca
     else
-      require_common_vars
       do_ca
     fi
     ;;
@@ -577,7 +535,6 @@ case "${TARGET_SERVICE}" in
     if [[ "${REMOVE_MODE}" -eq 1 ]]; then
       remove_depot
     else
-      require_common_vars
       do_depot
     fi
     ;;
@@ -587,7 +544,6 @@ case "${TARGET_SERVICE}" in
     if [[ "${REMOVE_MODE}" -eq 1 ]]; then
       remove_keycloak
     else
-      require_common_vars
       do_keycloak
     fi
     ;;
@@ -597,7 +553,6 @@ case "${TARGET_SERVICE}" in
     if [[ "${REMOVE_MODE}" -eq 1 ]]; then
       remove_netbox
     else
-      require_common_vars
       do_netbox
     fi
     ;;
@@ -607,7 +562,6 @@ case "${TARGET_SERVICE}" in
     if [[ "${REMOVE_MODE}" -eq 1 ]]; then
       remove_s3
     else
-      require_common_vars
       do_s3
     fi
     ;;
@@ -617,7 +571,6 @@ case "${TARGET_SERVICE}" in
     if [[ "${REMOVE_MODE}" -eq 1 ]]; then
       remove_sftp
     else
-      require_common_vars
       do_sftp
     fi
     ;;

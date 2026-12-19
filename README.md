@@ -156,7 +156,7 @@ sudo bash bootstrap/provider-box.sh --sftp --remove
 sudo bash bootstrap/provider-box.sh --all --remove
 ```
 
-Removal stops and removes containers with `docker compose down` and deletes generated runtime files under `WORKDIR`. Persistent data directories are preserved. The remove path is idempotent and safe to run multiple times.
+Removal stops and removes containers with `docker compose down` before deleting generated runtime files. If Compose fails, the command exits with the runtime files available for a retry. Persistent data directories are preserved.
 
 When using `--all --remove`, services are removed in reverse dependency order.
 
@@ -344,6 +344,8 @@ Realm bootstrap:
 - Imports DNS records from `config/unbound.records` into NetBox via the API during NetBox bootstrap
 - Re-run `sudo bash bootstrap/provider-box.sh --netbox` after changing `config/unbound.records` if you want the changes reflected in NetBox
 
+The PostgreSQL stack sets `PGDATA` to the bind-mounted directory. If you previously ran PostgreSQL 18 or newer with the old template, check whether the database is in a Docker volume before removing the old container. Recover or export any needed data before recreating the stack. PostgreSQL major-version upgrades require a separate database upgrade or dump and restore.
+
 IPAM behavior:
 
 - `PROVIDER_BOX_FQDN` is used as the canonical `dns_name` for the shared Provider Box host IP object
@@ -355,6 +357,7 @@ IPAM behavior:
 - `/32` is used only when subnet information is not available
 - One NetBox IP address object is created per unique address value
 - Built-in Provider Box service FQDNs share the canonical host IP object instead of creating duplicates
+- Custom aliases for the Provider Box IP receive forward DNS records. The host's PTR and NetBox IP object use `PROVIDER_BOX_FQDN` and the mask from `HOST_IP`.
 
 This canonical host-IP model is NetBox seeding behavior only. It does not require Unbound to be deployed.
 
@@ -548,9 +551,7 @@ This keeps deployments predictable and reproducible.
 
 ### DNS behavior warning
 
-`configure_resolv_conf()` rewrites `/etc/resolv.conf` and disables `systemd-resolved`.
-
-This changes local DNS resolution behavior on the host.
+Unbound bootstrap switches `/etc/resolv.conf` to the local resolver after verifying the canonical forward and reverse records. It restores the previous Unbound configuration and restarts the previous resolver if validation or startup fails.
 
 ## Scope
 

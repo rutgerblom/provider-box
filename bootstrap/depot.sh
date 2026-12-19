@@ -181,7 +181,7 @@ render_depot_stack() {
   DOLLAR='$'
   export DOLLAR
   render_template "${TEMPLATE_DIR}/depot-nginx.conf.tpl" "${WORKDIR}/depot/nginx.conf"
-  render_template "${TEMPLATE_DIR}/docker-compose.depot.yml.tpl" "${WORKDIR}/depot/docker-compose.yml"
+  render_private_template "${TEMPLATE_DIR}/docker-compose.depot.yml.tpl" "${WORKDIR}/depot/docker-compose.yml"
 }
 
 verify_depot_healthz() {
@@ -270,9 +270,8 @@ remove_depot() {
   if [[ -f "${compose_file}" ]]; then
     require_command docker
     (
-      cd "${runtime_dir}"
-      docker compose down || true
-    )
+      cd "${runtime_dir}" && docker compose down
+    ) || fail "Could not stop the stack in ${runtime_dir}. Runtime files were retained."
   fi
 
   rm -rf "${runtime_dir}"

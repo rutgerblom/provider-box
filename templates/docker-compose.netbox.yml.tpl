@@ -3,6 +3,8 @@ services:
     image: ${NETBOX_POSTGRES_IMAGE}
     restart: unless-stopped
     environment:
+      # Use the same bind-mounted data directory across PostgreSQL image versions.
+      PGDATA: /var/lib/postgresql/data
       POSTGRES_DB: "${NETBOX_POSTGRES_DB}"
       POSTGRES_USER: "${NETBOX_POSTGRES_USER}"
       POSTGRES_PASSWORD: "${NETBOX_POSTGRES_PASSWORD}"

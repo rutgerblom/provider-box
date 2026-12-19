@@ -31,7 +31,7 @@ do_s3() {
   common_pkgs
   docker_pkgs
   mkdir -p "${WORKDIR}/s3" "${S3_DATA_DIR}"
-  render_template "${TEMPLATE_DIR}/docker-compose.s3.yml.tpl" "${WORKDIR}/s3/docker-compose.yml"
+  render_private_template "${TEMPLATE_DIR}/docker-compose.s3.yml.tpl" "${WORKDIR}/s3/docker-compose.yml"
   (
     cd "${WORKDIR}/s3"
     docker compose down || true
@@ -49,9 +49,8 @@ remove_s3() {
   if [[ -f "${compose_file}" ]]; then
     require_command docker
     (
-      cd "${runtime_dir}"
-      docker compose down || true
-    )
+      cd "${runtime_dir}" && docker compose down
+    ) || fail "Could not stop the stack in ${runtime_dir}. Runtime files were retained."
   fi
 
   rm -rf "${runtime_dir}"

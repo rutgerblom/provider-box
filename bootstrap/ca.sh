@@ -111,7 +111,7 @@ do_ca() {
   fi
   export CA_PASSWORD_FILE_IN_CONTAINER CA_ACME_ENV_BLOCK
 
-  render_template "${TEMPLATE_DIR}/docker-compose.step-ca.yml.tpl" "${WORKDIR}/step-ca/docker-compose.yml"
+  render_private_template "${TEMPLATE_DIR}/docker-compose.step-ca.yml.tpl" "${WORKDIR}/step-ca/docker-compose.yml"
 
   (
     cd "${WORKDIR}/step-ca"
@@ -136,9 +136,8 @@ remove_ca() {
   if [[ -f "${compose_file}" ]]; then
     require_command docker
     (
-      cd "${runtime_dir}"
-      docker compose down || true
-    )
+      cd "${runtime_dir}" && docker compose down
+    ) || fail "Could not stop the stack in ${runtime_dir}. Runtime files were retained."
   fi
 
   rm -rf "${runtime_dir}"

@@ -275,7 +275,7 @@ do_sftp() {
   install -d -m 0755 "${WORKDIR}/sftpgo" "${SFTP_DATA_DIR}" "${SFTP_HOME_DIR}" "${SFTP_CERT_DIR}"
   chown -R 1000:1000 "${SFTP_DATA_DIR}" "${SFTP_HOME_DIR}"
   chmod 0755 "${SFTP_DATA_DIR}" "${SFTP_HOME_DIR}"
-  render_template "${TEMPLATE_DIR}/docker-compose.sftpgo.yml.tpl" "${WORKDIR}/sftpgo/docker-compose.yml"
+  render_private_template "${TEMPLATE_DIR}/docker-compose.sftpgo.yml.tpl" "${WORKDIR}/sftpgo/docker-compose.yml"
   (
     cd "${WORKDIR}/sftpgo"
     docker compose down || true
@@ -296,9 +296,8 @@ remove_sftp() {
   if [[ -f "${compose_file}" ]]; then
     require_command docker
     (
-      cd "${runtime_dir}"
-      docker compose down || true
-    )
+      cd "${runtime_dir}" && docker compose down
+    ) || fail "Could not stop the stack in ${runtime_dir}. Runtime files were retained."
   fi
 
   rm -rf "${runtime_dir}"

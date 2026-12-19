@@ -1,14 +1,5 @@
 #!/usr/bin/env bash
 
-cleanup_legacy_unbound_config() {
-  local legacy_conf="/etc/unbound/unbound.conf.d/sddc.conf"
-  local target_conf="/etc/unbound/unbound.conf.d/provider-box.conf"
-
-  if [[ -f "${legacy_conf}" && "${legacy_conf}" != "${target_conf}" ]]; then
-    rm -f "${legacy_conf}"
-  fi
-}
-
 require_unbound_vars() {
   local var
   for var in PROVIDER_BOX_FQDN CA_FQDN DEPOT_FQDN KEYCLOAK_FQDN NETBOX_FQDN S3_FQDN SFTP_FQDN SYSLOG_FQDN; do
@@ -25,20 +16,92 @@ require_unbound_vars() {
   validate_var_fqdn "${SYSLOG_FQDN}"
 }
 
+apply_unbound_config() (
+  local config_dir="$1" resolv_conf="$2"
+  local staged_dir staged_resolv="" config ptr
+  local config_changed=0 restart_attempted=0 unbound_active=0 resolved_stopped=0 committed=0
+
+  # Called by the EXIT trap.
+  # shellcheck disable=SC2317
+  finish_unbound_config() {
+    local preserve_backup=0
+
+    if [[ "${committed}" -eq 0 ]]; then
+      if [[ "${config_changed}" -eq 1 ]]; then
+        rm -f -- "${config_dir}/provider-box.conf"
+        for config in provider-box.conf sddc.conf; do
+          if [[ -e "${staged_dir}/${config}" || -L "${staged_dir}/${config}" ]]; then
+            mv -fT -- "${staged_dir}/${config}" "${config_dir}/${config}" || {
+              echo "Error: could not restore ${config}; backup retained in ${staged_dir}." >&2
+              preserve_backup=1
+            }
+          fi
+        done
+      fi
+      if [[ "${restart_attempted}" -eq 1 ]]; then
+        if [[ "${unbound_active}" -eq 1 ]]; then
+          systemctl restart unbound || echo "Error: could not restart the previous Unbound configuration." >&2
+        else
+          systemctl stop unbound || echo "Error: could not stop Unbound during resolver recovery." >&2
+        fi
+      fi
+      if [[ "${resolved_stopped}" -eq 1 ]]; then
+        systemctl start systemd-resolved || echo "Error: could not restore systemd-resolved." >&2
+      fi
+    fi
+    [[ -z "${staged_resolv}" ]] || rm -f -- "${staged_resolv}"
+    [[ "${preserve_backup}" -eq 1 ]] || rm -rf -- "${staged_dir}"
+  }
+
+  staged_dir="$(mktemp -d "${config_dir}/.provider-box.XXXXXX")"
+  trap finish_unbound_config EXIT
+
+  render_template "${TEMPLATE_DIR}/unbound.conf.tpl" "${staged_dir}/candidate.conf"
+  for config in provider-box.conf sddc.conf; do
+    if [[ -e "${config_dir}/${config}" || -L "${config_dir}/${config}" ]]; then
+      cp -a -- "${config_dir}/${config}" "${staged_dir}/${config}"
+    fi
+  done
+  staged_resolv="$(mktemp "${resolv_conf}.XXXXXX")"
+  printf 'nameserver 127.0.0.1\nsearch %s\n' "${SEARCH_DOMAIN}" > "${staged_resolv}"
+  chmod 0644 "${staged_resolv}"
+
+  config_changed=1
+  mv -fT -- "${staged_dir}/candidate.conf" "${config_dir}/provider-box.conf"
+  rm -f -- "${config_dir}/sddc.conf"
+  unbound-checkconf
+
+  if systemctl is-active --quiet unbound; then
+    unbound_active=1
+  fi
+  if systemctl is-active --quiet systemd-resolved; then
+    resolved_stopped=1
+    systemctl stop systemd-resolved
+  fi
+  restart_attempted=1
+  systemctl restart unbound
+  [[ "$(dig @127.0.0.1 +short +time=2 +tries=1 "${PROVIDER_BOX_FQDN}." A)" == "${HOST_IPV4}" ]] || \
+    fail "Unbound did not resolve ${PROVIDER_BOX_FQDN} to ${HOST_IPV4}."
+  ptr="$(dig @127.0.0.1 +short +time=2 +tries=1 -x "${HOST_IPV4}")"
+  [[ "${ptr,,}" == "${PROVIDER_BOX_FQDN,,}." ]] || \
+    fail "Unbound did not return the canonical PTR for ${HOST_IPV4}."
+  systemctl enable unbound
+  mv -fT -- "${staged_resolv}" "${resolv_conf}"
+  committed=1
+  if systemctl is-enabled --quiet systemd-resolved 2>/dev/null; then
+    systemctl disable systemd-resolved || echo "Warning: could not disable systemd-resolved." >&2
+  fi
+)
+
 do_unbound() {
   require_unbound_vars
   validate_records_file
   common_pkgs
   unbound_pkgs
-  configure_resolv_conf
-  cleanup_legacy_unbound_config
   build_provider_box_dns_block
   build_dns_record_block
-  render_template "${TEMPLATE_DIR}/unbound.conf.tpl" /etc/unbound/unbound.conf.d/provider-box.conf
   require_command unbound-checkconf
-  unbound-checkconf
-  systemctl enable unbound
-  systemctl restart unbound
+  apply_unbound_config /etc/unbound/unbound.conf.d /etc/resolv.conf
   ufw allow 53/tcp || true
   ufw allow 53/udp || true
 }
