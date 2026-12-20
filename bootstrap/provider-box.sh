@@ -384,6 +384,7 @@ require_dns_vars() {
   validate_var_fqdn "${SEARCH_DOMAIN}"
   validate_var_fqdn "${DNS_FQDN}"
   validate_var_ipv4 "${UNBOUND_FORWARDER}"
+  require_unbound_mode
 }
 
 require_ntp_vars() {
@@ -497,7 +498,6 @@ case "${TARGET_SERVICE}" in
       fail "Removal is not implemented for --unbound"
     fi
     require_host_ip
-    require_allow_net_vars
     require_dns_vars
     require_records_file
     do_unbound

@@ -235,6 +235,19 @@ Users consume updated versions by pulling changes to the repository.
 - Uses `config/unbound.records` only for external and custom records
 - Uses the configured upstream forwarder for external resolution
 
+Standalone mode is the default. Unbound listens on port 53 for the configured lab networks and becomes the host's local resolver.
+
+Use backend mode when a resolver such as Pi-hole already serves clients on the same host. Set these values in `config/provider-box.env` and run the usual `--unbound` bootstrap.
+
+```bash
+UNBOUND_MODE="backend"
+UNBOUND_PORT="5335"
+```
+
+Configure the front resolver to forward to `127.0.0.1` on that port. For Pi-hole, use `127.0.0.1#5335` as its upstream. Set `UNBOUND_FORWARDER` to an independent upstream so queries cannot loop back through Pi-hole. Backend mode leaves the host resolver and DNS firewall rules as configured. If the host uses native `resolvconf`, set `RESOLVCONF=false` in `/etc/default/unbound` to keep the distro's Unbound helper from registering the backend as a resolver.
+
+Both modes generate the same records from the same inputs. Add custom VCF lab records to `config/unbound.records` and rerun `--unbound`. If Unbound is the front resolver's only upstream, a restart can briefly interrupt DNS responses.
+
 Record format:
 
 ```text
@@ -551,7 +564,7 @@ This keeps deployments predictable and reproducible.
 
 ### DNS behavior warning
 
-Unbound bootstrap switches `/etc/resolv.conf` to the local resolver after verifying the canonical forward and reverse records. It restores the previous Unbound configuration and restarts the previous resolver if validation or startup fails.
+In standalone mode, Unbound bootstrap switches `/etc/resolv.conf` to the local resolver after verifying the canonical forward and reverse records. It restores the previous Unbound configuration and restarts the previous resolver if validation or startup fails. Before switching an existing standalone deployment to backend mode, plan how clients and the host will reach their front resolver once Unbound moves off port 53.
 
 ## Scope
 
