@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## 2026-12-29
+
+### Improvements
+- Add optional `CA_PERMITTED_DNS_DOMAINS` and `CA_PERMITTED_IP_RANGES` settings that limit a new step-ca CA to lab names and addresses
+
+### Fixes
+- Give the step-ca container ownership of a new `CA_DATA_DIR`, so a first start as root no longer fails with a permission error
+
 ## 2026-04-27
 
 ### Improvements
