@@ -291,6 +291,9 @@ Important notes:
 - Reinitialization requires deleting the contents of `CA_DATA_DIR`
 - No repository-shipped static CA password file is required
 - The root certificate is available from `/roots.pem`
+- By default, the CA can issue certificates for any name. Before trusting its root on personal devices, set `CA_PERMITTED_DNS_DOMAINS` (and `CA_PERMITTED_IP_RANGES` for IP addresses) so it is only valid for the lab.
+- These limits apply only when a new CA is created. `--ca` stops if they are set and the existing CA does not have them.
+- step-ca does not need `secrets/root_ca_key` at runtime. Store that key and a copy of the CA password offline, then delete the key from the host. It is needed again only to issue a new intermediate certificate.
 
 ### VCF offline depot
 
@@ -514,6 +517,7 @@ templates/
   chrony.conf.tpl
   rsyslog.conf.tpl
   docker-compose.step-ca.yml.tpl
+  step-ca-constrained.tpl
   docker-compose.depot.yml.tpl
   docker-compose.keycloak.yml.tpl
   docker-compose.netbox.yml.tpl
